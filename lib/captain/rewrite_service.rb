@@ -1,5 +1,5 @@
 class Captain::RewriteService < Captain::BaseTaskService
-  pattr_initialize [:account!, :content!, :operation!, { conversation_display_id: nil }]
+  pattr_initialize [:account!, :content!, :operation!, { conversation_display_id: nil, private_note: false }]
 
   TONE_OPERATIONS = %i[casual professional friendly confident straightforward].freeze
   ALLOWED_OPERATIONS = (%i[fix_spelling_grammar improve] + TONE_OPERATIONS).freeze
@@ -28,7 +28,8 @@ class Captain::RewriteService < Captain::BaseTaskService
 
     system_prompt = render_liquid_template(template, {
                                              'conversation_context' => conversation.to_llm_text(include_contact_details: true),
-                                             'draft_message' => content
+                                             'draft_message' => content,
+                                             'formatting_rule' => Captain::ChannelFormatting.rule_for(conversation.inbox, private_note: private_note)
                                            })
 
     call_llm_with_prompt(system_prompt, content)
@@ -36,7 +37,7 @@ class Captain::RewriteService < Captain::BaseTaskService
 
   def call_llm_with_prompt(system_content, user_content = content)
     make_api_call(
-      model: GPT_MODEL,
+      feature: 'editor',
       messages: [
         { role: 'system', content: system_content },
         { role: 'user', content: user_content }
@@ -55,5 +56,9 @@ class Captain::RewriteService < Captain::BaseTaskService
 
   def event_name
     operation
+  end
+
+  def use_account_openai_hook?
+    true
   end
 end

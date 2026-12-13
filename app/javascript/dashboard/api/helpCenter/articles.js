@@ -3,6 +3,22 @@
 import PortalsAPI from './portals';
 import { getArticleSearchURL } from 'dashboard/helper/URLHelper.js';
 
+const bulkTargetParams = ({ articleIds, filters }) => {
+  if (!filters) return { ids: articleIds };
+
+  const { locale, status, authorId, categorySlug, query } = filters;
+  return {
+    select_all: true,
+    filters: {
+      locale,
+      status,
+      author_id: authorId,
+      category_slug: categorySlug,
+      query,
+    },
+  };
+};
+
 class ArticlesAPI extends PortalsAPI {
   constructor() {
     super('articles', { accountScoped: true });
@@ -16,6 +32,8 @@ class ArticlesAPI extends PortalsAPI {
     authorId,
     categorySlug,
     sort,
+    query,
+    signal,
   }) {
     const url = getArticleSearchURL({
       pageNumber,
@@ -25,16 +43,18 @@ class ArticlesAPI extends PortalsAPI {
       authorId,
       categorySlug,
       sort,
+      query,
       host: this.url,
     });
 
-    return axios.get(url);
+    return axios.get(url, { signal });
   }
 
-  searchArticles({ portalSlug, query }) {
+  searchArticles({ portalSlug, query, status }) {
     const url = getArticleSearchURL({
       portalSlug,
       query,
+      status,
       host: this.url,
     });
     return axios.get(url);
@@ -42,6 +62,10 @@ class ArticlesAPI extends PortalsAPI {
 
   getArticle({ id, portalSlug }) {
     return axios.get(`${this.url}/${portalSlug}/articles/${id}`);
+  }
+
+  getPreviewToken({ id, portalSlug }) {
+    return axios.get(`${this.url}/${portalSlug}/articles/${id}/preview_token`);
   }
 
   updateArticle({ portalSlug, articleId, articleObj }) {
@@ -80,17 +104,24 @@ class ArticlesAPI extends PortalsAPI {
     );
   }
 
-  bulkUpdateStatus({ portalSlug, articleIds, status }) {
+  bulkUpdateStatus({ portalSlug, articleIds, filters, status }) {
     return axios.patch(
       `${this.url}/${portalSlug}/articles/bulk_actions/update_status`,
-      { ids: articleIds, status }
+      { ...bulkTargetParams({ articleIds, filters }), status }
     );
   }
 
-  bulkDelete({ portalSlug, articleIds }) {
+  bulkUpdateCategory({ portalSlug, articleIds, filters, categoryId }) {
+    return axios.patch(
+      `${this.url}/${portalSlug}/articles/bulk_actions/update_category`,
+      { ...bulkTargetParams({ articleIds, filters }), category_id: categoryId }
+    );
+  }
+
+  bulkDelete({ portalSlug, articleIds, filters }) {
     return axios.delete(
       `${this.url}/${portalSlug}/articles/bulk_actions/delete_articles`,
-      { data: { ids: articleIds } }
+      { data: bulkTargetParams({ articleIds, filters }) }
     );
   }
 }

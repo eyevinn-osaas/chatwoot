@@ -14,11 +14,11 @@ const props = defineProps({
 const emit = defineEmits(['removeAttachment']);
 
 const nonRecordedAudioAttachments = computed(() => {
-  return props.attachments.filter(attachment => !attachment?.isRecordedAudio);
+  return props.attachments.filter(attachment => !attachment?.isVoiceMessage);
 });
 
 const recordedAudioAttachments = computed(() =>
-  props.attachments.filter(attachment => attachment.isRecordedAudio)
+  props.attachments.filter(attachment => attachment.isVoiceMessage)
 );
 
 const onRemoveAttachment = itemIndex => {
@@ -32,7 +32,8 @@ const onRemoveAttachment = itemIndex => {
 
 const formatFileSize = file => {
   const size = file.byte_size || file.size;
-  return formatBytes(size, 0);
+  // An image moved out of a canned response has no known size
+  return size ? formatBytes(size, 0) : '';
 };
 
 const isTypeImage = file => {

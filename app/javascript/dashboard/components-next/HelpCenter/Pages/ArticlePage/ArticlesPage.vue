@@ -2,9 +2,16 @@
 import { ref, computed, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import { OnClickOutside } from '@vueuse/components';
 import { useMapGetter } from 'dashboard/composables/store.js';
 import { useConfig } from 'dashboard/composables/useConfig';
-import { ARTICLE_TABS, CATEGORY_ALL } from 'dashboard/helper/portalHelper';
+import { debounce } from '@chatwoot/utils';
+import {
+  ARTICLE_TABS,
+  CATEGORY_ALL,
+  ARTICLE_STATUSES,
+} from 'dashboard/helper/portalHelper';
+import { hasPendingChanges } from 'dashboard/helper/articleDiffHelper';
 import { FEATURE_FLAGS } from 'dashboard/featureFlags';
 import { useAlert } from 'dashboard/composables';
 import articlesAPI from 'dashboard/api/helpCenter/articles';
@@ -17,7 +24,9 @@ import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
 import ArticleEmptyState from 'dashboard/components-next/HelpCenter/EmptyState/Article/ArticleEmptyState.vue';
 import BulkSelectBar from 'dashboard/components-next/captain/assistant/BulkSelectBar.vue';
 import Button from 'dashboard/components-next/button/Button.vue';
+import Input from 'dashboard/components-next/input/Input.vue';
 import Dialog from 'dashboard/components-next/dialog/Dialog.vue';
+import DropdownMenu from 'dashboard/components-next/dropdown-menu/DropdownMenu.vue';
 import BulkTranslateDialog from './BulkTranslateDialog.vue';
 
 const props = defineProps({
@@ -41,13 +50,26 @@ const props = defineProps({
     type: Object,
     required: true,
   },
+  authorId: {
+    type: String,
+    default: '',
+  },
+  filters: {
+    type: Object,
+    required: true,
+  },
   isCategoryArticles: {
     type: Boolean,
     default: false,
   },
 });
 
-const emit = defineEmits(['pageChange', 'fetchPortal', 'refreshArticles']);
+const emit = defineEmits([
+  'pageChange',
+  'fetchPortal',
+  'refreshArticles',
+  'search',
+]);
 
 const router = useRouter();
 const route = useRoute();
@@ -61,7 +83,12 @@ const isFeatureEnabledonAccount = useMapGetter(
 );
 
 const selectedArticleIds = ref(new Set());
+const isArticleDragging = ref(false);
 const deleteConfirmDialogRef = ref(null);
+const isCategoryMenuOpen = ref(false);
+const searchQuery = ref(route.query.search || '');
+
+const debouncedSearch = debounce(() => emit('search', searchQuery.value), 500);
 
 const { isEnterprise } = useConfig();
 
@@ -75,20 +102,6 @@ const isTranslationAvailable = computed(
 );
 
 const allItems = computed(() => props.articles.map(a => ({ id: a.id })));
-const visibleArticleIds = computed(() => props.articles.map(a => a.id));
-
-const selectAllLabel = computed(() => {
-  if (!visibleArticleIds.value.length) return '';
-  return t('HELP_CENTER.ARTICLES_PAGE.BULK_TRANSLATE.SELECT_ALL', {
-    count: visibleArticleIds.value.length,
-  });
-});
-
-const selectedCountLabel = computed(() =>
-  t('HELP_CENTER.ARTICLES_PAGE.BULK_TRANSLATE.SELECTED_COUNT', {
-    count: selectedArticleIds.value.size,
-  })
-);
 
 const bulkTranslateDialogRef = ref(null);
 
@@ -108,16 +121,21 @@ const shouldShowPaginationFooter = computed(() => {
   return !(isFetching.value || isSwitchingPortal.value || hasNoArticles.value);
 });
 
-const updateRoute = newParams => {
+const updateRoute = (newParams, newQuery = {}) => {
   const { portalSlug, locale, tab, categorySlug } = route.params;
   router.push({
     name: 'portals_articles_index',
     params: {
       portalSlug,
-      locale: newParams.locale ?? locale,
-      tab: newParams.tab ?? tab,
-      categorySlug: newParams.categorySlug ?? categorySlug,
+      locale,
+      tab: tab === ARTICLE_TABS.MINE ? '' : tab,
+      categorySlug,
       ...newParams,
+    },
+    query: {
+      ...route.query,
+      author_id: props.authorId || undefined,
+      ...newQuery,
     },
   });
 };
@@ -127,11 +145,43 @@ const articlesCount = computed(() => {
   const { meta } = props;
   const countMap = {
     '': meta.articlesCount,
-    mine: meta.mineArticlesCount,
     draft: meta.draftArticlesCount,
     archived: meta.archivedArticlesCount,
   };
-  return Number(countMap[tab] || countMap['']);
+  return Number(countMap[tab] ?? countMap[''] ?? 0);
+});
+
+const totalPages = computed(() => Math.ceil(articlesCount.value / 25) || 1);
+
+const isAllMatchingSelected = ref(false);
+
+const canSelectAllMatching = computed(
+  () =>
+    !isAllMatchingSelected.value &&
+    selectedArticleIds.value.size === props.articles.length &&
+    articlesCount.value > props.articles.length
+);
+
+const selectedCount = computed(() =>
+  isAllMatchingSelected.value
+    ? articlesCount.value
+    : selectedArticleIds.value.size
+);
+
+const selectedCountLabel = computed(() =>
+  t('HELP_CENTER.ARTICLES_PAGE.BULK_TRANSLATE.SELECTED_COUNT', {
+    count: selectedCount.value,
+  })
+);
+
+const bulkTarget = computed(() =>
+  isAllMatchingSelected.value
+    ? { filters: props.filters }
+    : { articleIds: [...selectedArticleIds.value] }
+);
+
+watch(selectedArticleIds, () => {
+  isAllMatchingSelected.value = false;
 });
 
 const showArticleHeaderControls = computed(
@@ -142,7 +192,17 @@ const showCategoryHeaderControls = computed(
   () => props.isCategoryArticles && !isSwitchingPortal.value
 );
 
+const isSearching = computed(() => Boolean(searchQuery.value?.trim()));
+
 const getEmptyStateText = type => {
+  if (isSearching.value) {
+    return t(`HELP_CENTER.ARTICLES_PAGE.EMPTY_STATE.SEARCH.${type}`);
+  }
+  if (props.authorId) {
+    return type === 'TITLE'
+      ? t('HELP_CENTER.ARTICLES_PAGE.EMPTY_STATE.AUTHOR.TITLE')
+      : t('HELP_CENTER.ARTICLES_PAGE.EMPTY_STATE.AUTHOR.SUBTITLE');
+  }
   if (props.isCategoryArticles) {
     return t(`HELP_CENTER.ARTICLES_PAGE.EMPTY_STATE.CATEGORY.${type}`);
   }
@@ -159,16 +219,28 @@ const handleTabChange = tab =>
 const handleCategoryAction = value =>
   updateRoute({ categorySlug: value === CATEGORY_ALL ? '' : value });
 
+const handleAuthorAction = authorId =>
+  updateRoute({}, { author_id: authorId || undefined });
+
 const handleLocaleAction = value => {
   updateRoute({ locale: value, categorySlug: '' });
   emit('fetchPortal', value);
 };
 const handlePageChange = page => emit('pageChange', page);
 
+watch(
+  () => route.query.search,
+  value => {
+    searchQuery.value = value || '';
+  }
+);
+
 const navigateToNewArticlePage = () => {
   const { categorySlug, locale } = route.params;
   router.push({
-    name: 'portals_articles_new',
+    name: props.isCategoryArticles
+      ? 'portals_categories_articles_new'
+      : 'portals_articles_new',
     params: { categorySlug, locale },
   });
 };
@@ -197,24 +269,80 @@ const openTranslateDialog = () => {
 };
 
 const onBulkActionSuccess = message => {
-  useAlert(message);
+  const isQueued = isAllMatchingSelected.value;
+  useAlert(
+    isQueued
+      ? t('HELP_CENTER.ARTICLES_PAGE.BULK_ACTIONS.ALL_IN_PROGRESS', {
+          count: articlesCount.value,
+        })
+      : message
+  );
   clearSelection();
-  emit('refreshArticles');
+  if (!isQueued) emit('refreshArticles');
 };
 
 const bulkUpdateStatus = async status => {
+  const skippedCount =
+    status === ARTICLE_STATUSES.PUBLISHED || isAllMatchingSelected.value
+      ? 0
+      : props.articles.filter(
+          article =>
+            selectedArticleIds.value.has(article.id) &&
+            article.status === ARTICLE_STATUSES.PUBLISHED &&
+            hasPendingChanges(article)
+        ).length;
+
+  if (skippedCount === selectedArticleIds.value.size) {
+    useAlert(t('HELP_CENTER.ARTICLES_PAGE.BULK_ACTIONS.STATUS_SKIPPED_ALL'));
+    return;
+  }
+
   try {
     await articlesAPI.bulkUpdateStatus({
       portalSlug: route.params.portalSlug,
-      articleIds: [...selectedArticleIds.value],
+      ...bulkTarget.value,
       status,
     });
     onBulkActionSuccess(
       t('HELP_CENTER.ARTICLES_PAGE.BULK_ACTIONS.STATUS_SUCCESS')
     );
+    if (skippedCount) {
+      useAlert(
+        t('HELP_CENTER.ARTICLES_PAGE.BULK_ACTIONS.STATUS_SKIPPED', skippedCount)
+      );
+    }
   } catch (error) {
     useAlert(
       error?.message || t('HELP_CENTER.ARTICLES_PAGE.BULK_ACTIONS.STATUS_ERROR')
+    );
+  }
+};
+
+const categoryMenuItems = computed(() =>
+  props.categories.map(category => ({
+    label: category.name,
+    value: category.id,
+    action: 'move',
+    emoji: category.icon,
+    iconColor: category.icon_color,
+  }))
+);
+
+const handleBulkUpdateCategory = async ({ value }) => {
+  isCategoryMenuOpen.value = false;
+  try {
+    await articlesAPI.bulkUpdateCategory({
+      portalSlug: route.params.portalSlug,
+      ...bulkTarget.value,
+      categoryId: value,
+    });
+    onBulkActionSuccess(
+      t('HELP_CENTER.ARTICLES_PAGE.BULK_ACTIONS.CATEGORY_SUCCESS')
+    );
+  } catch (error) {
+    useAlert(
+      error?.message ||
+        t('HELP_CENTER.ARTICLES_PAGE.BULK_ACTIONS.CATEGORY_ERROR')
     );
   }
 };
@@ -227,7 +355,7 @@ const bulkDelete = async () => {
   try {
     await articlesAPI.bulkDelete({
       portalSlug: route.params.portalSlug,
-      articleIds: [...selectedArticleIds.value],
+      ...bulkTarget.value,
     });
     deleteConfirmDialogRef.value?.close();
     onBulkActionSuccess(
@@ -254,9 +382,23 @@ watch(
     :total-items="articlesCount"
     :items-per-page="25"
     :header="portalName"
+    :breadcrumb-label="$t('HELP_CENTER.BREADCRUMB.ARTICLES')"
     :show-pagination-footer="shouldShowPaginationFooter"
     @update:current-page="handlePageChange"
   >
+    <template #title-actions>
+      <Input
+        v-if="!isSwitchingPortal"
+        v-model="searchQuery"
+        :placeholder="
+          t('HELP_CENTER.ARTICLES_PAGE.ARTICLES_HEADER.SEARCH_PLACEHOLDER')
+        "
+        type="search"
+        size="sm"
+        class="w-full max-w-[16rem] min-w-0"
+        @input="debouncedSearch"
+      />
+    </template>
     <template #header-actions>
       <div class="flex items-end justify-between">
         <ArticleHeaderControls
@@ -264,9 +406,11 @@ watch(
           :categories="categories"
           :allowed-locales="allowedLocales"
           :meta="meta"
+          :author-id="authorId"
           @tab-change="handleTabChange"
           @locale-change="handleLocaleAction"
           @category-change="handleCategoryAction"
+          @author-change="handleAuthorAction"
           @new-article="navigateToNewArticlePage"
         />
         <CategoryHeaderControls
@@ -274,12 +418,13 @@ watch(
           :categories="categories"
           :allowed-locales="allowedLocales"
           :has-selected-category="isCategoryArticles"
+          @new-article="navigateToNewArticlePage"
         />
       </div>
     </template>
     <template #content>
       <div
-        v-if="isLoading"
+        v-if="isLoading && !isArticleDragging"
         class="flex items-center justify-center py-10 text-n-slate-11"
       >
         <Spinner />
@@ -292,12 +437,24 @@ watch(
           <BulkSelectBar
             v-model="selectedArticleIds"
             :all-items="allItems"
-            :select-all-label="selectAllLabel"
             :selected-count-label="selectedCountLabel"
             class="py-2 ltr:!pr-3 rtl:!pl-3 justify-between"
           >
-            <template #secondary-actions>
+            <template #primaryActions>
               <Button
+                v-if="canSelectAllMatching"
+                sm
+                link
+                :label="
+                  t(
+                    'HELP_CENTER.ARTICLES_PAGE.BULK_ACTIONS.SELECT_ALL_MATCHING',
+                    { count: articlesCount }
+                  )
+                "
+                @click="isAllMatchingSelected = true"
+              />
+              <Button
+                v-else
                 sm
                 ghost
                 slate
@@ -337,8 +494,32 @@ watch(
                   class="[&>span:nth-child(2)]:hidden sm:[&>span:nth-child(2)]:inline w-fit"
                   @click="bulkUpdateStatus('archived')"
                 />
+                <div v-if="categoryMenuItems.length" class="relative group">
+                  <OnClickOutside @trigger="isCategoryMenuOpen = false">
+                    <Button
+                      sm
+                      faded
+                      slate
+                      icon="i-lucide-folder-input"
+                      :label="
+                        t(
+                          'HELP_CENTER.ARTICLES_PAGE.BULK_ACTIONS.MOVE_TO_CATEGORY'
+                        )
+                      "
+                      class="[&>span:nth-child(2)]:hidden sm:[&>span:nth-child(2)]:inline w-fit"
+                      @click="isCategoryMenuOpen = !isCategoryMenuOpen"
+                    />
+                    <DropdownMenu
+                      v-if="isCategoryMenuOpen"
+                      :menu-items="categoryMenuItems"
+                      show-search
+                      class="right-0 w-48 mt-2 top-full max-h-60"
+                      @action="handleBulkUpdateCategory"
+                    />
+                  </OnClickOutside>
+                </div>
                 <Button
-                  v-if="isTranslationAvailable"
+                  v-if="isTranslationAvailable && !isAllMatchingSelected"
                   sm
                   faded
                   slate
@@ -363,10 +544,16 @@ watch(
         <ArticleList
           :articles="articles"
           :is-category-articles="isCategoryArticles"
+          :is-searching="isSearching"
           :selected-article-ids="selectedArticleIds"
+          :current-page="Number(meta.currentPage)"
+          :total-pages="totalPages"
           class="relative z-0"
+          @refresh-articles="emit('refreshArticles')"
           @translate-article="handleTranslateArticle"
           @toggle-select="handleToggleSelect"
+          @navigate-page="handlePageChange"
+          @dragging="isArticleDragging = $event"
         />
       </template>
       <ArticleEmptyState
@@ -374,7 +561,7 @@ watch(
         class="pt-14"
         :title="getEmptyStateTitle"
         :subtitle="getEmptyStateSubtitle"
-        :show-button="hasNoArticlesInPortal"
+        :show-button="hasNoArticlesInPortal && !isSearching"
         :button-label="
           t('HELP_CENTER.ARTICLES_PAGE.EMPTY_STATE.ALL.BUTTON_LABEL')
         "
@@ -393,13 +580,13 @@ watch(
       :title="
         t(
           'HELP_CENTER.ARTICLES_PAGE.BULK_ACTIONS.DELETE_CONFIRM_TITLE',
-          selectedArticleIds.size
+          selectedCount
         )
       "
       :description="
         t(
           'HELP_CENTER.ARTICLES_PAGE.BULK_ACTIONS.DELETE_CONFIRM_DESCRIPTION',
-          selectedArticleIds.size
+          selectedCount
         )
       "
       :confirm-button-label="

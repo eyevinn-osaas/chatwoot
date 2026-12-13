@@ -1,12 +1,14 @@
 class Api::V1::Accounts::Captain::TasksController < Api::V1::Accounts::BaseController
   before_action :check_authorization
+  before_action :authorize_conversation
 
   def rewrite
     result = Captain::RewriteService.new(
       account: Current.account,
       content: params[:content],
       operation: params[:operation],
-      conversation_display_id: params[:conversation_display_id]
+      conversation_display_id: params[:conversation_display_id],
+      private_note: params[:private_note] == true
     ).perform
 
     render_result(result)
@@ -31,27 +33,26 @@ class Api::V1::Accounts::Captain::TasksController < Api::V1::Accounts::BaseContr
     render_result(result)
   end
 
-  def label_suggestion
-    result = Captain::LabelSuggestionService.new(
-      account: Current.account,
-      conversation_display_id: params[:conversation_display_id]
-    ).perform
-
-    render_result(result)
-  end
-
   def follow_up
     result = Captain::FollowUpService.new(
       account: Current.account,
       follow_up_context: params[:follow_up_context]&.to_unsafe_h,
       user_message: params[:message],
-      conversation_display_id: params[:conversation_display_id]
+      conversation_display_id: params[:conversation_display_id],
+      private_note: params[:private_note] == true
     ).perform
 
     render_result(result)
   end
 
   private
+
+  def authorize_conversation
+    return if params[:conversation_display_id].blank? && %w[rewrite follow_up].include?(action_name)
+
+    conversation = Current.account.conversations.find_by!(display_id: params[:conversation_display_id])
+    authorize conversation, :show?
+  end
 
   def render_result(result)
     if result.nil?

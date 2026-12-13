@@ -1,5 +1,5 @@
 class Captain::FollowUpService < Captain::BaseTaskService
-  pattr_initialize [:account!, :follow_up_context!, :user_message!, { conversation_display_id: nil }]
+  pattr_initialize [:account!, :follow_up_context!, :user_message!, { conversation_display_id: nil, private_note: false }]
 
   ALLOWED_EVENT_NAMES = %w[
     professional
@@ -11,7 +11,6 @@ class Captain::FollowUpService < Captain::BaseTaskService
     improve
     summarize
     reply_suggestion
-    label_suggestion
   ].freeze
 
   def perform
@@ -33,7 +32,7 @@ class Captain::FollowUpService < Captain::BaseTaskService
       { role: 'user', content: user_message }
     ]
 
-    response = make_api_call(model: GPT_MODEL, messages: messages)
+    response = make_api_call(feature: 'editor', messages: messages)
     return response if response[:error]
 
     response.merge(follow_up_context: update_follow_up_context(user_message, response[:message]))
@@ -48,7 +47,10 @@ class Captain::FollowUpService < Captain::BaseTaskService
       You just performed a #{action_context} action for a customer support agent.
       Your job now is to help them refine the result based on their feedback.
       Be concise and focused on their specific request.
+      Change only what the agent asks for. Keep all other content, facts, and any signature exactly as in the previous result.
+      Do not shorten, summarize, or drop sentences unless the agent asks.
       Output only the reply, no preamble, tags, or explanation.
+      #{Captain::ChannelFormatting.rule_for(conversation&.inbox, private_note: private_note)}
     PROMPT
   end
 
@@ -64,8 +66,6 @@ class Captain::FollowUpService < Captain::BaseTaskService
       'conversation summary'
     when 'reply_suggestion'
       'reply suggestion'
-    when 'label_suggestion'
-      'label suggestion'
     else
       event_name
     end
@@ -102,5 +102,9 @@ class Captain::FollowUpService < Captain::BaseTaskService
 
   def event_name
     'follow_up'
+  end
+
+  def use_account_openai_hook?
+    true
   end
 end

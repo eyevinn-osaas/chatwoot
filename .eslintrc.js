@@ -163,7 +163,6 @@ module.exports = {
           '^multiselect',
           '^router-link',
           '^router-view',
-          '^ninja-keys',
           '^FormulateForm',
           '^FormulateInput',
           '^highlightjs',
@@ -247,6 +246,7 @@ module.exports = {
   },
   env: {
     browser: true,
+    es2020: true,
     node: true,
   },
   globals: {

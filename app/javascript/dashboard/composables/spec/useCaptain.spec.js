@@ -16,10 +16,12 @@ vi.mock('vue-i18n');
 vi.mock('dashboard/api/captain/tasks');
 vi.mock('dashboard/helper/AnalyticsHelper/index', async importOriginal => {
   const actual = await importOriginal();
-  actual.default = {
-    track: vi.fn(),
+  return {
+    ...actual,
+    default: {
+      track: vi.fn(),
+    },
   };
-  return actual;
 });
 vi.mock('dashboard/helper/AnalyticsHelper/events', () => ({
   CAPTAIN_EVENTS: {
@@ -142,6 +144,34 @@ describe('useCaptain', () => {
       message: 'Follow-up response',
       followUpContext: { id: 'ctx4' },
     });
+  });
+
+  it('tells a rewrite when the draft is a private note', async () => {
+    TasksAPI.rewrite.mockResolvedValue({ data: { message: 'Rewritten' } });
+
+    const { processEvent } = useCaptain();
+    await processEvent('improve', 'Call summary', { isPrivateNote: true });
+
+    expect(TasksAPI.rewrite).toHaveBeenCalledWith(
+      expect.objectContaining({ isPrivateNote: true }),
+      undefined
+    );
+  });
+
+  it('tells a follow-up when the draft is a private note', async () => {
+    TasksAPI.followUp.mockResolvedValue({ data: { message: 'Refined' } });
+
+    const { followUp } = useCaptain();
+    await followUp({
+      followUpContext: { id: 'ctx3' },
+      message: 'Make it shorter',
+      isPrivateNote: true,
+    });
+
+    expect(TasksAPI.followUp).toHaveBeenCalledWith(
+      expect.objectContaining({ isPrivateNote: true }),
+      undefined
+    );
   });
 
   it('processes event and routes to correct method', async () => {
